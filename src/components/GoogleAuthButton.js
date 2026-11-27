@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { GoogleLogin } from "@react-oauth/google";
 import { LogOut, X } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
+import { useLanguage } from "../context/LanguageContext";
 
 const GoogleIcon = () => (
   <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24">
@@ -26,6 +27,7 @@ const GoogleIcon = () => (
 
 const GoogleAuthButton = ({ compact = false, dark = false }) => {
   const { user, hasGoogleClientId, loginWithCredential, logout } = useAuth();
+  const { t } = useLanguage();
   const [showSetupModal, setShowSetupModal] = useState(false);
 
   if (user) {
@@ -50,14 +52,14 @@ const GoogleAuthButton = ({ compact = false, dark = false }) => {
           </div>
         )}
         {!compact && (
-          <span className="text-sm font-medium max-w-[140px] truncate">
+          <span className="text-sm font-medium max-w-[110px] sm:max-w-[140px] truncate hidden sm:inline">
             {user.name}
           </span>
         )}
         <button
           type="button"
           onClick={logout}
-          title="Đăng xuất"
+          title={t.auth.signOut}
           className={`p-1 rounded-full transition ${
             dark
               ? "text-zinc-400 hover:text-red-400"
@@ -99,7 +101,7 @@ const GoogleAuthButton = ({ compact = false, dark = false }) => {
         }`}
       >
         <GoogleIcon />
-        <span>Đăng nhập Google</span>
+        <span>{t.auth.signInGoogle}</span>
       </button>
 
       {showSetupModal && (
@@ -107,7 +109,7 @@ const GoogleAuthButton = ({ compact = false, dark = false }) => {
           <div className="bg-white border border-slate-200 rounded-2xl max-w-md w-full p-6 shadow-xl text-left">
             <div className="flex items-center justify-between mb-3">
               <h3 className="text-base font-semibold text-slate-900">
-                Cấu hình Google OAuth
+                {t.auth.oauthTitle}
               </h3>
               <button
                 type="button"
@@ -118,18 +120,20 @@ const GoogleAuthButton = ({ compact = false, dark = false }) => {
               </button>
             </div>
             <p className="text-sm text-slate-600 leading-relaxed mb-4">
-              Thêm{" "}
+              {t.auth.oauthDescPrefix}{" "}
               <code className="bg-slate-100 px-1.5 py-0.5 rounded text-slate-800">
                 REACT_APP_GOOGLE_CLIENT_ID
               </code>{" "}
-              vào <code className="bg-slate-100 px-1.5 py-0.5 rounded">.env</code> và build lại frontend.
+              {t.auth.oauthDescMiddle}{" "}
+              <code className="bg-slate-100 px-1.5 py-0.5 rounded">.env</code>{" "}
+              {t.auth.oauthDescSuffix}
             </p>
             <button
               type="button"
               onClick={() => setShowSetupModal(false)}
               className="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-medium text-sm transition"
             >
-              Đóng
+              {t.auth.close}
             </button>
           </div>
         </div>

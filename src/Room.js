@@ -16,7 +16,9 @@ import {
   X,
 } from "lucide-react";
 import { useAuth } from "./context/AuthContext";
+import { useLanguage } from "./context/LanguageContext";
 import GoogleAuthButton from "./components/GoogleAuthButton";
+import LanguageToggle from "./components/LanguageToggle";
 import Logo from "./components/Logo";
 
 const ICE_SERVERS = {
@@ -29,6 +31,8 @@ const ICE_SERVERS = {
 const VideoTile = ({
   stream,
   label,
+  youLabel,
+  camOffLabel,
   avatar,
   isLocal,
   micMuted,
@@ -41,7 +45,7 @@ const VideoTile = ({
     const el = videoRef.current;
     if (!el) return;
     el.srcObject = stream || null;
-  }, [stream]);
+  }, [stream, camOff]);
 
   return (
     <div className="relative bg-[#1b1e24] rounded-xl overflow-hidden border border-zinc-800 flex items-center justify-center aspect-video w-full h-full">
@@ -69,13 +73,13 @@ const VideoTile = ({
               {(label || "G").charAt(0)}
             </div>
           )}
-          <span className="text-xs text-zinc-400">Camera đang tắt</span>
+          <span className="text-xs text-zinc-400">{camOffLabel}</span>
         </div>
       )}
 
       <div className="absolute bottom-3 left-3 flex items-center gap-2 bg-black/65 px-3 py-1 rounded-md text-white text-xs sm:text-sm">
         <span className="font-medium truncate max-w-[180px]">
-          {label} {isLocal && !isScreen ? "(Bạn)" : ""}
+          {label} {isLocal && !isScreen ? youLabel : ""}
         </span>
         {!isScreen &&
           (micMuted ? (
@@ -92,11 +96,16 @@ const Room = () => {
   const { roomID } = useParams();
   const navigate = useNavigate();
   const { user } = useAuth();
+  const { t } = useLanguage();
 
+  const joinedKey = `aloteam_joined_${roomID}`;
   const [userName, setUserName] = useState(
     () => user?.name || localStorage.getItem("aloteam_name") || ""
   );
-  const [joined, setJoined] = useState(false);
+  const [joined, setJoined] = useState(
+    () => sessionStorage.getItem(joinedKey) === "1"
+  );
+  const [mediaReady, setMediaReady] = useState(false);
   const [micMuted, setMicMuted] = useState(false);
   const [camOff, setCamOff] = useState(false);
   const [isScreenSharing, setIsScreenSharing] = useState(false);
@@ -115,7 +124,9 @@ const Room = () => {
   const previewVideoRef = useRef(null);
   const socketRef = useRef(null);
   const pcsRef = useRef(new Map());
+  const camSendersRef = useRef(new Map());
   const screenSendersRef = useRef(new Map());
+  const peerScreenIdsRef = useRef(new Map());
   const pendingCandidatesRef = useRef(new Map());
   const chatEndRef = useRef(null);
   const showChatRef = useRef(showChat);
@@ -147,6 +158,7 @@ const Room = () => {
         previewVideoRef.current.srcObject = stream;
       }
       setMediaError("");
+      setMediaReady(true);
       return stream;
     } catch (err) {
       try {
@@ -157,18 +169,18 @@ const Room = () => {
         localStreamRef.current = audioOnly;
         setLocalStream(audioOnly);
         setCamOff(true);
-        setMediaError("Không tìm thấy camera, đang dùng chỉ micro.");
+        setMediaError(t.room.noCamError);
+        setMediaReady(true);
         return audioOnly;
       } catch (audioErr) {
         setCamOff(true);
         setMicMuted(true);
-        setMediaError(
-          "Không thể truy cập camera/micro. Bạn vẫn có thể vào phòng để xem và chat."
-        );
+        setMediaError(t.room.noMediaError);
+        setMediaReady(true);
         return null;
       }
     }
-  }, []);
+  }, [t.room.noCamError, t.room.noMediaError]);
 
   useEffect(() => {
     getLocalMedia();
@@ -196,13 +208,24 @@ const Room = () => {
       pc.close();
       pcsRef.current.delete(socketId);
     }
+    camSendersRef.current.delete(socketId);
     screenSendersRef.current.delete(socketId);
+    peerScreenIdsRef.current.delete(socketId);
     pendingCandidatesRef.current.delete(socketId);
     setPeers((prev) => prev.filter((p) => p.socketId !== socketId));
   }, []);
 
   const createPeerConnection = useCallback(
-    (peerId, peerName, peerMicMuted = false, peerCamOff = false) => {
+    (
+      peerId,
+      peerName,
+      peerMicMuted = false,
+      peerCamOff = false,
+      peerScreenStreamId = null
+    ) => {
+      if (peerScreenStreamId) {
+        peerScreenIdsRef.current.set(peerId, peerScreenStreamId);
+      }
       if (pcsRef.current.has(peerId)) {
         return pcsRef.current.get(peerId);
       }
@@ -218,6 +241,7 @@ const Room = () => {
             socketId: peerId,
             userName: peerName || "Guest",
             stream: null,
+            screenStream: null,
             micMuted: peerMicMuted,
             camOff: peerCamOff,
           },
@@ -225,18 +249,21 @@ const Room = () => {
       });
 
       const stream = localStreamRef.current;
+      let hasLiveVideo = false;
       if (stream) {
         stream.getTracks().forEach((track) => {
-          pc.addTrack(track, stream);
+          const sender = pc.addTrack(track, stream);
+          if (track.kind === "video" && track.readyState === "live") {
+            camSendersRef.current.set(peerId, sender);
+            hasLiveVideo = true;
+          }
         });
       }
-
-      const activeScreen = screenStreamRef.current;
-      if (activeScreen) {
-        activeScreen.getTracks().forEach((track) => {
-          const sender = pc.addTrack(track, activeScreen);
-          screenSendersRef.current.set(peerId, sender);
+      if (!hasLiveVideo) {
+        const transceiver = pc.addTransceiver("video", {
+          direction: "sendrecv",
         });
+        camSendersRef.current.set(peerId, transceiver.sender);
       }
 
       pc.onicecandidate = (event) => {
@@ -251,9 +278,13 @@ const Room = () => {
       pc.ontrack = (event) => {
         const [incomingStream] = event.streams;
         if (!incomingStream) return;
+        const knownScreenId = peerScreenIdsRef.current.get(peerId);
         setPeers((prev) =>
           prev.map((p) => {
             if (p.socketId !== peerId) return p;
+            if (knownScreenId && incomingStream.id === knownScreenId) {
+              return { ...p, screenStream: incomingStream };
+            }
             if (!p.stream || p.stream.id === incomingStream.id) {
               return { ...p, stream: incomingStream };
             }
@@ -290,7 +321,7 @@ const Room = () => {
   };
 
   useEffect(() => {
-    if (!joined) return;
+    if (!joined || !mediaReady) return;
 
     const pcs = pcsRef.current;
     const displayName = (userName || "Guest").trim() || "Guest";
@@ -317,7 +348,8 @@ const Room = () => {
           peer.socketId,
           peer.userName,
           peer.micMuted,
-          peer.camOff
+          peer.camOff,
+          peer.screenStreamId
         );
         try {
           const offer = await pc.createOffer();
@@ -331,21 +363,54 @@ const Room = () => {
 
     socket.on(
       "user-joined",
-      ({ socketId, userName: peerName, micMuted: pm, camOff: pcOff }) => {
-        createPeerConnection(socketId, peerName, pm, pcOff);
+      ({
+        socketId,
+        userName: peerName,
+        micMuted: pm,
+        camOff: pcOff,
+        screenStreamId,
+      }) => {
+        createPeerConnection(socketId, peerName, pm, pcOff, screenStreamId);
       }
     );
 
     socket.on(
       "webrtc-offer",
-      async ({ from, offer, userName: peerName, micMuted: pm, camOff: pcOff }) => {
-        const pc = createPeerConnection(from, peerName, pm, pcOff);
+      async ({
+        from,
+        offer,
+        userName: peerName,
+        micMuted: pm,
+        camOff: pcOff,
+        screenStreamId,
+      }) => {
+        const pc = createPeerConnection(
+          from,
+          peerName,
+          pm,
+          pcOff,
+          screenStreamId
+        );
         try {
           await pc.setRemoteDescription(new RTCSessionDescription(offer));
           await flushCandidates(from, pc);
           const answer = await pc.createAnswer();
           await pc.setLocalDescription(answer);
           socket.emit("webrtc-answer", { to: from, answer });
+
+          // If we are currently sharing screen and haven't sent it to this peer yet,
+          // renegotiate as Offerer so SDP includes the 2nd video track cleanly.
+          const activeScreen = screenStreamRef.current;
+          if (activeScreen && !screenSendersRef.current.has(from)) {
+            const screenTrack = activeScreen.getVideoTracks()[0];
+            if (screenTrack) {
+              const sender = pc.addTrack(screenTrack, activeScreen);
+              screenSendersRef.current.set(from, sender);
+              const screenOffer = await pc.createOffer();
+              await pc.setLocalDescription(screenOffer);
+              socket.emit("webrtc-offer", { to: from, offer: screenOffer });
+            }
+          }
         } catch (err) {
           console.error("Error handling offer", err);
         }
@@ -386,7 +451,12 @@ const Room = () => {
       );
     });
 
+    socket.on("screen-started", ({ socketId, streamId }) => {
+      peerScreenIdsRef.current.set(socketId, streamId);
+    });
+
     socket.on("screen-stopped", ({ socketId }) => {
+      peerScreenIdsRef.current.delete(socketId);
       setPeers((prev) =>
         prev.map((p) =>
           p.socketId === socketId ? { ...p, screenStream: null } : p
@@ -412,7 +482,7 @@ const Room = () => {
       Array.from(pcs.keys()).forEach((id) => closePeer(id));
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [joined, roomID]);
+  }, [joined, mediaReady, roomID]);
 
   const toggleMic = () => {
     const nextMuted = !micMuted;
@@ -427,14 +497,55 @@ const Room = () => {
     }
   };
 
-  const toggleCam = () => {
+  const toggleCam = async () => {
     const nextCamOff = !camOff;
-    if (localStreamRef.current) {
-      localStreamRef.current.getVideoTracks().forEach((t) => {
-        t.enabled = !nextCamOff;
-      });
+
+    if (nextCamOff) {
+      // Stop hardware camera track so the webcam LED turns off completely
+      const existing = localStreamRef.current;
+      const audioTracks = existing ? existing.getAudioTracks() : [];
+      if (existing) {
+        existing.getVideoTracks().forEach((t) => t.stop());
+      }
+      const nextStream = new MediaStream(audioTracks);
+      localStreamRef.current = nextStream;
+      setLocalStream(nextStream);
+      setCamOff(true);
+
+      for (const sender of camSendersRef.current.values()) {
+        try {
+          await sender.replaceTrack(null);
+        } catch (err) {
+          console.error("Failed to clear video sender track", err);
+        }
+      }
+    } else {
+      try {
+        const camStream = await navigator.mediaDevices.getUserMedia({
+          video: true,
+        });
+        const newVideoTrack = camStream.getVideoTracks()[0];
+        const existing = localStreamRef.current;
+        const audioTracks = existing ? existing.getAudioTracks() : [];
+        const nextStream = new MediaStream([...audioTracks, newVideoTrack]);
+        localStreamRef.current = nextStream;
+        setLocalStream(nextStream);
+        setCamOff(false);
+
+        for (const sender of camSendersRef.current.values()) {
+          try {
+            await sender.replaceTrack(newVideoTrack);
+          } catch (err) {
+            console.error("Failed to replace video sender track", err);
+          }
+        }
+      } catch (err) {
+        console.error("Failed to re-open camera", err);
+        setMediaError(t.room.noCamError);
+        return;
+      }
     }
-    setCamOff(nextCamOff);
+
     if (socketRef.current) {
       socketRef.current.emit("media-state", { micMuted, camOff: nextCamOff });
     }
@@ -477,6 +588,7 @@ const Room = () => {
       screenStreamRef.current = stream;
       setScreenStream(stream);
       setIsScreenSharing(true);
+      socketRef.current?.emit("screen-started", { streamId: stream.id });
 
       const screenTrack = stream.getVideoTracks()[0];
       for (const [peerId, pc] of pcsRef.current.entries()) {
@@ -516,7 +628,13 @@ const Room = () => {
     setChatInput("");
   };
 
+  const joinRoom = () => {
+    sessionStorage.setItem(joinedKey, "1");
+    setJoined(true);
+  };
+
   const leaveRoom = () => {
+    sessionStorage.removeItem(joinedKey);
     setJoined(false);
     navigate("/");
   };
@@ -525,15 +643,18 @@ const Room = () => {
   if (!joined) {
     return (
       <div className="min-h-screen bg-white text-slate-900 flex flex-col">
-        <header className="h-16 px-4 sm:px-6 border-b border-slate-200 flex items-center justify-between">
-          <Link to="/" className="hover:opacity-90 transition">
+        <header className="h-16 px-4 sm:px-6 border-b border-slate-200 flex items-center justify-between gap-2">
+          <Link to="/" className="hover:opacity-90 transition shrink-0">
             <Logo />
           </Link>
-          <GoogleAuthButton compact />
+          <div className="flex items-center gap-2.5">
+            <LanguageToggle />
+            <GoogleAuthButton compact />
+          </div>
         </header>
 
         <div className="flex-1 flex items-center justify-center p-4 sm:p-6 bg-slate-50">
-          <div className="max-w-4xl w-full bg-white border border-slate-200 rounded-2xl p-6 md:p-8 shadow-sm grid md:grid-cols-12 gap-8 items-center">
+          <div className="max-w-4xl w-full bg-white border border-slate-200 rounded-2xl p-4 sm:p-6 md:p-8 shadow-sm grid md:grid-cols-12 gap-6 sm:gap-8 items-center">
             <div className="md:col-span-7 relative bg-[#111317] rounded-xl overflow-hidden aspect-video flex items-center justify-center">
               {!camOff && localStream ? (
                 <video
@@ -558,7 +679,7 @@ const Room = () => {
                     </div>
                   )}
                   <span className="text-zinc-400 text-xs">
-                    Camera đang tắt
+                    {t.room.camOff}
                   </span>
                 </div>
               )}
@@ -567,7 +688,7 @@ const Room = () => {
                 <button
                   type="button"
                   onClick={toggleMic}
-                  title={micMuted ? "Bật Mic" : "Tắt Mic"}
+                  title={micMuted ? t.room.micOn : t.room.micOff}
                   className={`w-11 h-11 rounded-full flex items-center justify-center transition ${
                     micMuted
                       ? "bg-red-600 hover:bg-red-700 text-white"
@@ -583,7 +704,7 @@ const Room = () => {
                 <button
                   type="button"
                   onClick={toggleCam}
-                  title={camOff ? "Bật Camera" : "Tắt Camera"}
+                  title={camOff ? t.room.camOn : t.room.camOffBtn}
                   className={`w-11 h-11 rounded-full flex items-center justify-center transition ${
                     camOff
                       ? "bg-red-600 hover:bg-red-700 text-white"
@@ -602,10 +723,11 @@ const Room = () => {
             <div className="md:col-span-5 flex flex-col gap-5">
               <div>
                 <div className="text-xs font-medium text-slate-500 uppercase tracking-wider">
-                  Mã phòng: <span className="font-mono text-slate-700">{roomID}</span>
+                  {t.room.roomCodeLabel}{" "}
+                  <span className="font-mono text-slate-700">{roomID}</span>
                 </div>
                 <h2 className="text-2xl font-bold text-slate-900 mt-1">
-                  Sẵn sàng tham gia?
+                  {t.room.readyTitle}
                 </h2>
               </div>
 
@@ -617,23 +739,23 @@ const Room = () => {
 
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                  Tên hiển thị
+                  {t.room.displayName}
                 </label>
                 <input
                   type="text"
                   value={userName}
                   onChange={(e) => setUserName(e.target.value)}
-                  placeholder="Nhập tên của bạn"
+                  placeholder={t.room.namePlaceholder}
                   className="w-full px-3.5 py-2.5 rounded-lg bg-white border border-slate-300 text-sm text-slate-900 outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15 transition"
                 />
               </div>
 
               <button
                 type="button"
-                onClick={() => setJoined(true)}
+                onClick={joinRoom}
                 className="w-full py-3 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-medium text-sm transition"
               >
-                Tham gia ngay
+                {t.room.joinNow}
               </button>
             </div>
           </div>
@@ -668,6 +790,7 @@ const Room = () => {
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          <LanguageToggle dark />
           <button
             type="button"
             onClick={copyInviteLink}
@@ -676,12 +799,14 @@ const Room = () => {
             {copied ? (
               <>
                 <Check className="w-3.5 h-3.5 text-emerald-400" />
-                <span className="text-emerald-400 hidden sm:inline">Đã copy link</span>
+                <span className="text-emerald-400 hidden sm:inline">
+                  {t.room.copied}
+                </span>
               </>
             ) : (
               <>
                 <Link2 className="w-3.5 h-3.5 text-zinc-300" />
-                <span className="hidden sm:inline">Copy link mời</span>
+                <span className="hidden sm:inline">{t.room.copyInvite}</span>
               </>
             )}
           </button>
@@ -707,7 +832,9 @@ const Room = () => {
                   <div className="flex-1 min-h-0">
                     <VideoTile
                       stream={screenStream}
-                      label="Màn hình của bạn"
+                      label={t.room.yourScreen}
+                      youLabel={t.room.you}
+                      camOffLabel={t.room.camOff}
                       isLocal
                       isScreen
                     />
@@ -719,7 +846,9 @@ const Room = () => {
                     <div key={`${p.socketId}-screen`} className="flex-1 min-h-0">
                       <VideoTile
                         stream={p.screenStream}
-                        label={`Màn hình của ${p.userName}`}
+                        label={`${t.room.peerScreenPrefix} ${p.userName}`}
+                        youLabel={t.room.you}
+                        camOffLabel={t.room.camOff}
                         isScreen
                       />
                     </div>
@@ -731,6 +860,8 @@ const Room = () => {
                 <VideoTile
                   stream={localStream}
                   label={userName || "Guest"}
+                  youLabel={t.room.you}
+                  camOffLabel={t.room.camOff}
                   avatar={user?.picture}
                   isLocal
                   micMuted={micMuted}
@@ -741,6 +872,8 @@ const Room = () => {
                     key={peer.socketId}
                     stream={peer.stream}
                     label={peer.userName}
+                    youLabel={t.room.you}
+                    camOffLabel={t.room.camOff}
                     isLocal={false}
                     micMuted={peer.micMuted}
                     camOff={peer.camOff}
@@ -753,6 +886,8 @@ const Room = () => {
               <VideoTile
                 stream={localStream}
                 label={userName || "Guest"}
+                youLabel={t.room.you}
+                camOffLabel={t.room.camOff}
                 avatar={user?.picture}
                 isLocal
                 micMuted={micMuted}
@@ -763,6 +898,8 @@ const Room = () => {
                   key={peer.socketId}
                   stream={peer.stream}
                   label={peer.userName}
+                  youLabel={t.room.you}
+                  camOffLabel={t.room.camOff}
                   isLocal={false}
                   micMuted={peer.micMuted}
                   camOff={peer.camOff}
@@ -775,7 +912,7 @@ const Room = () => {
         {showChat && (
           <aside className="fixed inset-0 z-50 md:static md:w-80 bg-[#1b1e24] md:border-l border-zinc-800 flex flex-col shrink-0">
             <div className="px-4 py-3.5 border-b border-zinc-800 font-semibold text-sm flex justify-between items-center">
-              <span>Trò chuyện</span>
+              <span>{t.room.chatTitle}</span>
               <button
                 type="button"
                 onClick={() => setShowChat(false)}
@@ -787,7 +924,7 @@ const Room = () => {
             <div className="flex-1 p-3 overflow-y-auto space-y-2.5">
               {messages.length === 0 && (
                 <p className="text-xs text-zinc-500 text-center mt-10">
-                  Chưa có tin nhắn nào
+                  {t.room.noMessages}
                 </p>
               )}
               {messages.map((m) => (
@@ -800,7 +937,7 @@ const Room = () => {
                       {m.userName}
                     </span>
                     <span className="text-[10px] text-zinc-500">
-                      {new Date(m.timestamp).toLocaleTimeString("vi-VN", {
+                      {new Date(m.timestamp).toLocaleTimeString(t.locale, {
                         hour: "2-digit",
                         minute: "2-digit",
                       })}
@@ -821,7 +958,7 @@ const Room = () => {
                 type="text"
                 value={chatInput}
                 onChange={(e) => setChatInput(e.target.value)}
-                placeholder="Nhập tin nhắn..."
+                placeholder={t.room.chatPlaceholder}
                 className="flex-1 bg-zinc-900 border border-zinc-700 rounded-lg px-3 py-2.5 text-sm text-white placeholder-zinc-500 outline-none focus:border-blue-500"
               />
               <button
@@ -840,7 +977,7 @@ const Room = () => {
         <button
           type="button"
           onClick={toggleMic}
-          title={micMuted ? "Bật Mic" : "Tắt Mic"}
+          title={micMuted ? t.room.micOn : t.room.micOff}
           className={`flex items-center justify-center gap-2 w-11 h-11 sm:w-auto sm:h-auto sm:px-4 sm:py-2.5 rounded-full text-sm font-medium transition ${
             micMuted
               ? "bg-red-600 hover:bg-red-700 text-white"
@@ -849,14 +986,14 @@ const Room = () => {
         >
           {micMuted ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
           <span className="hidden sm:inline">
-            {micMuted ? "Bật Mic" : "Tắt Mic"}
+            {micMuted ? t.room.micOn : t.room.micOff}
           </span>
         </button>
 
         <button
           type="button"
           onClick={toggleCam}
-          title={camOff ? "Bật Camera" : "Tắt Camera"}
+          title={camOff ? t.room.camOn : t.room.camOffBtn}
           className={`flex items-center justify-center gap-2 w-11 h-11 sm:w-auto sm:h-auto sm:px-4 sm:py-2.5 rounded-full text-sm font-medium transition ${
             camOff
               ? "bg-red-600 hover:bg-red-700 text-white"
@@ -869,14 +1006,14 @@ const Room = () => {
             <Video className="w-4 h-4" />
           )}
           <span className="hidden sm:inline">
-            {camOff ? "Bật Cam" : "Tắt Cam"}
+            {camOff ? t.room.camOn : t.room.camOffBtn}
           </span>
         </button>
 
         <button
           type="button"
           onClick={toggleScreenShare}
-          title="Chia sẻ màn hình"
+          title={t.room.shareScreen}
           className={`flex items-center justify-center gap-2 w-11 h-11 sm:w-auto sm:h-auto sm:px-4 sm:py-2.5 rounded-full text-sm font-medium transition ${
             isScreenSharing
               ? "bg-blue-600 hover:bg-blue-700 text-white"
@@ -885,14 +1022,14 @@ const Room = () => {
         >
           <MonitorUp className="w-4 h-4" />
           <span className="hidden md:inline">
-            {isScreenSharing ? "Dừng chia sẻ" : "Chia sẻ màn hình"}
+            {isScreenSharing ? t.room.stopShare : t.room.shareScreen}
           </span>
         </button>
 
         <button
           type="button"
           onClick={() => setShowChat((v) => !v)}
-          title="Chat"
+          title={t.room.chatBtn}
           className={`relative flex items-center justify-center gap-2 w-11 h-11 sm:w-auto sm:h-auto sm:px-4 sm:py-2.5 rounded-full text-sm font-medium transition ${
             showChat
               ? "bg-blue-600 hover:bg-blue-700 text-white"
@@ -900,7 +1037,7 @@ const Room = () => {
           }`}
         >
           <MessageSquare className="w-4 h-4" />
-          <span className="hidden sm:inline">Chat</span>
+          <span className="hidden sm:inline">{t.room.chatBtn}</span>
           {unreadCount > 0 && (
             <span className="absolute -top-1 -right-1 w-5 h-5 rounded-full bg-red-600 text-[10px] font-bold flex items-center justify-center">
               {unreadCount > 9 ? "9+" : unreadCount}
@@ -911,11 +1048,11 @@ const Room = () => {
         <button
           type="button"
           onClick={leaveRoom}
-          title="Rời phòng"
+          title={t.room.leaveRoom}
           className="flex items-center justify-center gap-2 w-12 h-11 sm:w-auto sm:h-auto sm:px-5 sm:py-2.5 rounded-full text-sm font-medium bg-red-600 hover:bg-red-700 text-white transition"
         >
           <PhoneOff className="w-4 h-4" />
-          <span className="hidden sm:inline">Rời phòng</span>
+          <span className="hidden sm:inline">{t.room.leaveRoom}</span>
         </button>
       </footer>
     </div>

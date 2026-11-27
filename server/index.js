@@ -27,6 +27,7 @@ io.on("connection", (socket) => {
     socket.leave(roomId);
     socket.to(roomId).emit("user-left", { socketId: socket.id });
     socket.data.roomId = null;
+    socket.data.screenStreamId = null;
   };
 
   socket.on("join-room", ({ roomId, userName, micMuted = false, camOff = false }) => {
@@ -38,6 +39,7 @@ io.on("connection", (socket) => {
     socket.data.userName = safeName;
     socket.data.micMuted = Boolean(micMuted);
     socket.data.camOff = Boolean(camOff);
+    socket.data.screenStreamId = null;
 
     const roomSockets = io.sockets.adapter.rooms.get(roomId);
     const existingPeers = [];
@@ -50,6 +52,7 @@ io.on("connection", (socket) => {
             userName: peerSocket.data.userName || "Guest",
             micMuted: Boolean(peerSocket.data.micMuted),
             camOff: Boolean(peerSocket.data.camOff),
+            screenStreamId: peerSocket.data.screenStreamId || null,
           });
         }
       }
@@ -62,6 +65,7 @@ io.on("connection", (socket) => {
       userName: safeName,
       micMuted: Boolean(micMuted),
       camOff: Boolean(camOff),
+      screenStreamId: null,
     });
   });
 
@@ -73,6 +77,7 @@ io.on("connection", (socket) => {
       userName: socket.data.userName || "Guest",
       micMuted: Boolean(socket.data.micMuted),
       camOff: Boolean(socket.data.camOff),
+      screenStreamId: socket.data.screenStreamId || null,
     });
   });
 
@@ -104,9 +109,20 @@ io.on("connection", (socket) => {
     });
   });
 
+  socket.on("screen-started", ({ streamId }) => {
+    const roomId = socket.data.roomId;
+    if (!roomId || !streamId) return;
+    socket.data.screenStreamId = streamId;
+    socket.to(roomId).emit("screen-started", {
+      socketId: socket.id,
+      streamId,
+    });
+  });
+
   socket.on("screen-stopped", () => {
     const roomId = socket.data.roomId;
     if (!roomId) return;
+    socket.data.screenStreamId = null;
     socket.to(roomId).emit("screen-stopped", { socketId: socket.id });
   });
 
