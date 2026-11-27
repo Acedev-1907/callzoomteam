@@ -149,8 +149,15 @@ const Room = () => {
   const getLocalMedia = useCallback(async () => {
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: true,
-        audio: true,
+        video: {
+          width: { ideal: 640, max: 1280 },
+          height: { ideal: 480, max: 720 },
+          frameRate: { ideal: 24, max: 30 },
+        },
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+        },
       });
       localStreamRef.current = stream;
       setLocalStream(stream);
@@ -583,7 +590,12 @@ const Room = () => {
     }
     try {
       const stream = await navigator.mediaDevices.getDisplayMedia({
-        video: true,
+        video: {
+          width: { ideal: 1920, max: 1920 },
+          height: { ideal: 1080, max: 1080 },
+          frameRate: { ideal: 24, max: 30 },
+        },
+        audio: false,
       });
       screenStreamRef.current = stream;
       setScreenStream(stream);
@@ -591,10 +603,25 @@ const Room = () => {
       socketRef.current?.emit("screen-started", { streamId: stream.id });
 
       const screenTrack = stream.getVideoTracks()[0];
+      if (screenTrack && "contentHint" in screenTrack) {
+        screenTrack.contentHint = "motion";
+      }
+
       for (const [peerId, pc] of pcsRef.current.entries()) {
         try {
           const sender = pc.addTrack(screenTrack, stream);
           screenSendersRef.current.set(peerId, sender);
+          try {
+            const params = sender.getParameters();
+            if (!params.encodings || params.encodings.length === 0) {
+              params.encodings = [{}];
+            }
+            params.degradationPreference = "maintain-framerate";
+            params.encodings[0].maxBitrate = 1500000;
+            await sender.setParameters(params);
+          } catch {
+            // Ignore if browser does not support setParameters on this sender
+          }
           const offer = await pc.createOffer();
           await pc.setLocalDescription(offer);
           socketRef.current?.emit("webrtc-offer", { to: peerId, offer });
