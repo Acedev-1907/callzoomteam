@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   Keyboard,
@@ -19,10 +19,42 @@ const generateRoomCode = () => {
   return `${part(3)}-${part(4)}-${part(3)}`;
 };
 
+const TYPING_PHRASES = [
+  "an toàn, miễn phí cho đội nhóm",
+  "sắc nét, không giới hạn thời gian",
+  "kết nối tức thì chỉ với một đường dẫn",
+];
+
 const Home = () => {
   const [roomInput, setRoomInput] = useState("");
+  const [phraseIndex, setPhraseIndex] = useState(0);
+  const [typedText, setTypedText] = useState(TYPING_PHRASES[0]);
+  const [isDeleting, setIsDeleting] = useState(false);
   const navigate = useNavigate();
   const { user } = useAuth();
+
+  useEffect(() => {
+    const current = TYPING_PHRASES[phraseIndex];
+    let timeout;
+
+    if (!isDeleting && typedText === current) {
+      timeout = setTimeout(() => setIsDeleting(true), 2200);
+    } else if (isDeleting && typedText === "") {
+      setIsDeleting(false);
+      setPhraseIndex((prev) => (prev + 1) % TYPING_PHRASES.length);
+    } else {
+      const speed = isDeleting ? 28 : 52;
+      timeout = setTimeout(() => {
+        setTypedText((prev) =>
+          isDeleting
+            ? current.slice(0, prev.length - 1)
+            : current.slice(0, prev.length + 1)
+        );
+      }, speed);
+    }
+
+    return () => clearTimeout(timeout);
+  }, [typedText, isDeleting, phraseIndex]);
 
   const handleCreateMeeting = () => {
     const code = generateRoomCode();
@@ -45,8 +77,13 @@ const Home = () => {
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-8 sm:py-12 lg:py-20 grid lg:grid-cols-12 gap-8 sm:gap-12 lg:gap-16 items-center">
         {/* Left Column */}
         <div className="lg:col-span-6 space-y-5 sm:space-y-6">
-          <h1 className="text-[28px] sm:text-4xl lg:text-[42px] font-semibold tracking-normal text-slate-900 leading-[1.45] sm:leading-[1.45] lg:leading-[1.45]">
-            Cuộc họp video an toàn, miễn phí cho đội nhóm
+          <h1 className="text-[28px] sm:text-4xl lg:text-[42px] font-semibold tracking-normal text-slate-900 leading-[1.45] sm:leading-[1.45] lg:leading-[1.45] min-h-[122px] sm:min-h-[108px] lg:min-h-[126px]">
+            Cuộc họp video{" "}
+            <span className="text-blue-600">{typedText}</span>
+            <span
+              aria-hidden="true"
+              className="inline-block w-[2.5px] h-[0.9em] bg-blue-600 align-middle ml-1 animate-cursor-blink"
+            />
           </h1>
 
           <p className="text-[15px] sm:text-base lg:text-lg text-slate-600 leading-[1.75] max-w-xl">
