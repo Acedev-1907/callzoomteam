@@ -1,31 +1,925 @@
-import React from "react";
-import { useParams } from "react-router-dom";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { Link, useNavigate, useParams } from "react-router-dom";
+import { io } from "socket.io-client";
+import {
+  Check,
+  Link2,
+  MessageSquare,
+  Mic,
+  MicOff,
+  MonitorUp,
+  PhoneOff,
+  Send,
+  Users,
+  Video,
+  VideoOff,
+  X,
+} from "lucide-react";
+import { useAuth } from "./context/AuthContext";
+import GoogleAuthButton from "./components/GoogleAuthButton";
+import Logo from "./components/Logo";
 
-import { ZegoUIKitPrebuilt } from "@zegocloud/zego-uikit-prebuilt";
+const ICE_SERVERS = {
+  iceServers: [
+    { urls: "stun:stun.l.google.com:19302" },
+    { urls: "stun:stun1.l.google.com:19302" },
+  ],
+};
+
+const VideoTile = ({
+  stream,
+  label,
+  avatar,
+  isLocal,
+  micMuted,
+  camOff,
+  isScreen = false,
+}) => {
+  const videoRef = useRef(null);
+
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el) return;
+    el.srcObject = stream || null;
+  }, [stream]);
+
+  return (
+    <div className="relative bg-[#1b1e24] rounded-xl overflow-hidden border border-zinc-800 flex items-center justify-center aspect-video w-full h-full">
+      {stream && !camOff ? (
+        <video
+          ref={videoRef}
+          autoPlay
+          playsInline
+          muted={isLocal || isScreen}
+          className={`w-full h-full ${
+            isScreen ? "object-contain bg-black" : "object-cover"
+          } ${isLocal && !isScreen ? "scale-x-[-1]" : ""}`}
+        />
+      ) : (
+        <div className="flex flex-col items-center justify-center text-zinc-300">
+          {avatar ? (
+            <img
+              src={avatar}
+              alt={label}
+              referrerPolicy="no-referrer"
+              className="w-16 h-16 sm:w-20 sm:h-20 rounded-full object-cover border border-zinc-700 mb-2"
+            />
+          ) : (
+            <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-full bg-blue-600 flex items-center justify-center text-2xl font-semibold uppercase text-white mb-2">
+              {(label || "G").charAt(0)}
+            </div>
+          )}
+          <span className="text-xs text-zinc-400">Camera đang tắt</span>
+        </div>
+      )}
+
+      <div className="absolute bottom-3 left-3 flex items-center gap-2 bg-black/65 px-3 py-1 rounded-md text-white text-xs sm:text-sm">
+        <span className="font-medium truncate max-w-[180px]">
+          {label} {isLocal && !isScreen ? "(Bạn)" : ""}
+        </span>
+        {!isScreen &&
+          (micMuted ? (
+            <MicOff className="w-3.5 h-3.5 text-red-400 shrink-0" />
+          ) : (
+            <Mic className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+          ))}
+      </div>
+    </div>
+  );
+};
 
 const Room = () => {
   const { roomID } = useParams();
-  const meeting = async (element) => {
-    const appID = 946219318;
-    const serverSecret = "8e0b853d79deae0bcbfe949b73ca46a4";
-    const kitToken = ZegoUIKitPrebuilt.generateKitTokenForTest(
-      appID,
-      serverSecret,
-      roomID,
-      Date.now().toString(),
-      "andrei"
-    );
-    const zp = ZegoUIKitPrebuilt.create(kitToken);
+  const navigate = useNavigate();
+  const { user } = useAuth();
 
-    zp.joinRoom({
-      container: element,
-      scenario: {
-        mode: ZegoUIKitPrebuilt.GroupCall,
-      },
-    });
+  const [userName, setUserName] = useState(
+    () => user?.name || localStorage.getItem("aloteam_name") || ""
+  );
+  const [joined, setJoined] = useState(false);
+  const [micMuted, setMicMuted] = useState(false);
+  const [camOff, setCamOff] = useState(false);
+  const [isScreenSharing, setIsScreenSharing] = useState(false);
+  const [mediaError, setMediaError] = useState("");
+  const [copied, setCopied] = useState(false);
+  const [showChat, setShowChat] = useState(false);
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [chatInput, setChatInput] = useState("");
+  const [messages, setMessages] = useState([]);
+  const [peers, setPeers] = useState([]);
+
+  const [localStream, setLocalStream] = useState(null);
+  const [screenStream, setScreenStream] = useState(null);
+  const localStreamRef = useRef(null);
+  const screenStreamRef = useRef(null);
+  const previewVideoRef = useRef(null);
+  const socketRef = useRef(null);
+  const pcsRef = useRef(new Map());
+  const screenSendersRef = useRef(new Map());
+  const pendingCandidatesRef = useRef(new Map());
+  const chatEndRef = useRef(null);
+  const showChatRef = useRef(showChat);
+
+  useEffect(() => {
+    showChatRef.current = showChat;
+    if (showChat) setUnreadCount(0);
+  }, [showChat]);
+
+  useEffect(() => {
+    if (user?.name) {
+      setUserName(user.name);
+    }
+  }, [user]);
+
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages, showChat]);
+
+  const getLocalMedia = useCallback(async () => {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: true,
+        audio: true,
+      });
+      localStreamRef.current = stream;
+      setLocalStream(stream);
+      if (previewVideoRef.current) {
+        previewVideoRef.current.srcObject = stream;
+      }
+      setMediaError("");
+      return stream;
+    } catch (err) {
+      try {
+        const audioOnly = await navigator.mediaDevices.getUserMedia({
+          video: false,
+          audio: true,
+        });
+        localStreamRef.current = audioOnly;
+        setLocalStream(audioOnly);
+        setCamOff(true);
+        setMediaError("Không tìm thấy camera, đang dùng chỉ micro.");
+        return audioOnly;
+      } catch (audioErr) {
+        setCamOff(true);
+        setMicMuted(true);
+        setMediaError(
+          "Không thể truy cập camera/micro. Bạn vẫn có thể vào phòng để xem và chat."
+        );
+        return null;
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    getLocalMedia();
+    return () => {
+      if (localStreamRef.current) {
+        localStreamRef.current.getTracks().forEach((t) => t.stop());
+      }
+      if (screenStreamRef.current) {
+        screenStreamRef.current.getTracks().forEach((t) => t.stop());
+      }
+    };
+  }, [getLocalMedia]);
+
+  useEffect(() => {
+    if (!joined && previewVideoRef.current && localStream) {
+      previewVideoRef.current.srcObject = localStream;
+    }
+  }, [joined, camOff, localStream]);
+
+  const closePeer = useCallback((socketId) => {
+    const pc = pcsRef.current.get(socketId);
+    if (pc) {
+      pc.onicecandidate = null;
+      pc.ontrack = null;
+      pc.close();
+      pcsRef.current.delete(socketId);
+    }
+    screenSendersRef.current.delete(socketId);
+    pendingCandidatesRef.current.delete(socketId);
+    setPeers((prev) => prev.filter((p) => p.socketId !== socketId));
+  }, []);
+
+  const createPeerConnection = useCallback(
+    (peerId, peerName, peerMicMuted = false, peerCamOff = false) => {
+      if (pcsRef.current.has(peerId)) {
+        return pcsRef.current.get(peerId);
+      }
+
+      const pc = new RTCPeerConnection(ICE_SERVERS);
+      pcsRef.current.set(peerId, pc);
+
+      setPeers((prev) => {
+        if (prev.some((p) => p.socketId === peerId)) return prev;
+        return [
+          ...prev,
+          {
+            socketId: peerId,
+            userName: peerName || "Guest",
+            stream: null,
+            micMuted: peerMicMuted,
+            camOff: peerCamOff,
+          },
+        ];
+      });
+
+      const stream = localStreamRef.current;
+      if (stream) {
+        stream.getTracks().forEach((track) => {
+          pc.addTrack(track, stream);
+        });
+      }
+
+      const activeScreen = screenStreamRef.current;
+      if (activeScreen) {
+        activeScreen.getTracks().forEach((track) => {
+          const sender = pc.addTrack(track, activeScreen);
+          screenSendersRef.current.set(peerId, sender);
+        });
+      }
+
+      pc.onicecandidate = (event) => {
+        if (event.candidate && socketRef.current) {
+          socketRef.current.emit("webrtc-ice-candidate", {
+            to: peerId,
+            candidate: event.candidate,
+          });
+        }
+      };
+
+      pc.ontrack = (event) => {
+        const [incomingStream] = event.streams;
+        if (!incomingStream) return;
+        setPeers((prev) =>
+          prev.map((p) => {
+            if (p.socketId !== peerId) return p;
+            if (!p.stream || p.stream.id === incomingStream.id) {
+              return { ...p, stream: incomingStream };
+            }
+            return { ...p, screenStream: incomingStream };
+          })
+        );
+      };
+
+      pc.onconnectionstatechange = () => {
+        if (
+          pc.connectionState === "failed" ||
+          pc.connectionState === "closed"
+        ) {
+          closePeer(peerId);
+        }
+      };
+
+      return pc;
+    },
+    [closePeer]
+  );
+
+  const flushCandidates = async (peerId, pc) => {
+    const queued = pendingCandidatesRef.current.get(peerId);
+    if (!queued || !queued.length) return;
+    pendingCandidatesRef.current.delete(peerId);
+    for (const candidate of queued) {
+      try {
+        await pc.addIceCandidate(new RTCIceCandidate(candidate));
+      } catch (err) {
+        console.error("Failed to add queued ICE candidate", err);
+      }
+    }
   };
 
-  return <div ref={meeting} style={{ width: "100vw", height: "100vh" }}></div>;
+  useEffect(() => {
+    if (!joined) return;
+
+    const pcs = pcsRef.current;
+    const displayName = (userName || "Guest").trim() || "Guest";
+    localStorage.setItem("aloteam_name", displayName);
+
+    const socket = io(window.location.origin, {
+      path: "/socket.io",
+      transports: ["websocket", "polling"],
+    });
+    socketRef.current = socket;
+
+    socket.on("connect", () => {
+      socket.emit("join-room", {
+        roomId: roomID,
+        userName: displayName,
+        micMuted,
+        camOff,
+      });
+    });
+
+    socket.on("existing-peers", async (existingPeers) => {
+      for (const peer of existingPeers) {
+        const pc = createPeerConnection(
+          peer.socketId,
+          peer.userName,
+          peer.micMuted,
+          peer.camOff
+        );
+        try {
+          const offer = await pc.createOffer();
+          await pc.setLocalDescription(offer);
+          socket.emit("webrtc-offer", { to: peer.socketId, offer });
+        } catch (err) {
+          console.error("Error creating offer", err);
+        }
+      }
+    });
+
+    socket.on(
+      "user-joined",
+      ({ socketId, userName: peerName, micMuted: pm, camOff: pcOff }) => {
+        createPeerConnection(socketId, peerName, pm, pcOff);
+      }
+    );
+
+    socket.on(
+      "webrtc-offer",
+      async ({ from, offer, userName: peerName, micMuted: pm, camOff: pcOff }) => {
+        const pc = createPeerConnection(from, peerName, pm, pcOff);
+        try {
+          await pc.setRemoteDescription(new RTCSessionDescription(offer));
+          await flushCandidates(from, pc);
+          const answer = await pc.createAnswer();
+          await pc.setLocalDescription(answer);
+          socket.emit("webrtc-answer", { to: from, answer });
+        } catch (err) {
+          console.error("Error handling offer", err);
+        }
+      }
+    );
+
+    socket.on("webrtc-answer", async ({ from, answer }) => {
+      const pc = pcs.get(from);
+      if (!pc) return;
+      try {
+        await pc.setRemoteDescription(new RTCSessionDescription(answer));
+        await flushCandidates(from, pc);
+      } catch (err) {
+        console.error("Error handling answer", err);
+      }
+    });
+
+    socket.on("webrtc-ice-candidate", async ({ from, candidate }) => {
+      const pc = pcs.get(from);
+      if (!pc || !pc.remoteDescription) {
+        const list = pendingCandidatesRef.current.get(from) || [];
+        list.push(candidate);
+        pendingCandidatesRef.current.set(from, list);
+        return;
+      }
+      try {
+        await pc.addIceCandidate(new RTCIceCandidate(candidate));
+      } catch (err) {
+        console.error("Error adding ICE candidate", err);
+      }
+    });
+
+    socket.on("media-state", ({ socketId, micMuted: pm, camOff: pcOff }) => {
+      setPeers((prev) =>
+        prev.map((p) =>
+          p.socketId === socketId ? { ...p, micMuted: pm, camOff: pcOff } : p
+        )
+      );
+    });
+
+    socket.on("screen-stopped", ({ socketId }) => {
+      setPeers((prev) =>
+        prev.map((p) =>
+          p.socketId === socketId ? { ...p, screenStream: null } : p
+        )
+      );
+    });
+
+    socket.on("chat-message", (msg) => {
+      setMessages((prev) => [...prev, msg]);
+      if (!showChatRef.current) {
+        setUnreadCount((c) => c + 1);
+      }
+    });
+
+    socket.on("user-left", ({ socketId }) => {
+      closePeer(socketId);
+    });
+
+    return () => {
+      socket.emit("leave-room");
+      socket.disconnect();
+      socketRef.current = null;
+      Array.from(pcs.keys()).forEach((id) => closePeer(id));
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [joined, roomID]);
+
+  const toggleMic = () => {
+    const nextMuted = !micMuted;
+    if (localStreamRef.current) {
+      localStreamRef.current.getAudioTracks().forEach((t) => {
+        t.enabled = !nextMuted;
+      });
+    }
+    setMicMuted(nextMuted);
+    if (socketRef.current) {
+      socketRef.current.emit("media-state", { micMuted: nextMuted, camOff });
+    }
+  };
+
+  const toggleCam = () => {
+    const nextCamOff = !camOff;
+    if (localStreamRef.current) {
+      localStreamRef.current.getVideoTracks().forEach((t) => {
+        t.enabled = !nextCamOff;
+      });
+    }
+    setCamOff(nextCamOff);
+    if (socketRef.current) {
+      socketRef.current.emit("media-state", { micMuted, camOff: nextCamOff });
+    }
+  };
+
+  const stopScreenShare = async () => {
+    if (screenStreamRef.current) {
+      screenStreamRef.current.getTracks().forEach((t) => t.stop());
+      screenStreamRef.current = null;
+    }
+    setScreenStream(null);
+    setIsScreenSharing(false);
+
+    for (const [peerId, sender] of screenSendersRef.current.entries()) {
+      const pc = pcsRef.current.get(peerId);
+      if (pc && sender) {
+        try {
+          pc.removeTrack(sender);
+          const offer = await pc.createOffer();
+          await pc.setLocalDescription(offer);
+          socketRef.current?.emit("webrtc-offer", { to: peerId, offer });
+        } catch (err) {
+          console.error("Failed to renegotiate after stopping screen share", err);
+        }
+      }
+    }
+    screenSendersRef.current.clear();
+    socketRef.current?.emit("screen-stopped");
+  };
+
+  const toggleScreenShare = async () => {
+    if (isScreenSharing) {
+      await stopScreenShare();
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getDisplayMedia({
+        video: true,
+      });
+      screenStreamRef.current = stream;
+      setScreenStream(stream);
+      setIsScreenSharing(true);
+
+      const screenTrack = stream.getVideoTracks()[0];
+      for (const [peerId, pc] of pcsRef.current.entries()) {
+        try {
+          const sender = pc.addTrack(screenTrack, stream);
+          screenSendersRef.current.set(peerId, sender);
+          const offer = await pc.createOffer();
+          await pc.setLocalDescription(offer);
+          socketRef.current?.emit("webrtc-offer", { to: peerId, offer });
+        } catch (err) {
+          console.error("Failed to add screen track to peer", err);
+        }
+      }
+
+      screenTrack.onended = () => {
+        stopScreenShare();
+      };
+    } catch (err) {
+      console.error("Screen share cancelled or failed", err);
+    }
+  };
+
+  const copyInviteLink = async () => {
+    try {
+      await navigator.clipboard.writeText(window.location.href);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch (err) {
+      console.error("Failed to copy", err);
+    }
+  };
+
+  const sendMessage = (e) => {
+    e.preventDefault();
+    if (!chatInput.trim() || !socketRef.current) return;
+    socketRef.current.emit("chat-message", { text: chatInput });
+    setChatInput("");
+  };
+
+  const leaveRoom = () => {
+    setJoined(false);
+    navigate("/");
+  };
+
+  /* Pre-join Lobby: Clean Light UI matching Home */
+  if (!joined) {
+    return (
+      <div className="min-h-screen bg-white text-slate-900 flex flex-col">
+        <header className="h-16 px-4 sm:px-6 border-b border-slate-200 flex items-center justify-between">
+          <Link to="/" className="hover:opacity-90 transition">
+            <Logo />
+          </Link>
+          <GoogleAuthButton compact />
+        </header>
+
+        <div className="flex-1 flex items-center justify-center p-4 sm:p-6 bg-slate-50">
+          <div className="max-w-4xl w-full bg-white border border-slate-200 rounded-2xl p-6 md:p-8 shadow-sm grid md:grid-cols-12 gap-8 items-center">
+            <div className="md:col-span-7 relative bg-[#111317] rounded-xl overflow-hidden aspect-video flex items-center justify-center">
+              {!camOff && localStream ? (
+                <video
+                  ref={previewVideoRef}
+                  autoPlay
+                  playsInline
+                  muted
+                  className="w-full h-full object-cover scale-x-[-1]"
+                />
+              ) : (
+                <div className="flex flex-col items-center">
+                  {user?.picture ? (
+                    <img
+                      src={user.picture}
+                      alt={user.name}
+                      referrerPolicy="no-referrer"
+                      className="w-20 h-20 rounded-full object-cover border border-zinc-700 mb-2"
+                    />
+                  ) : (
+                    <div className="w-20 h-20 rounded-full bg-blue-600 text-white flex items-center justify-center text-2xl font-semibold mb-2">
+                      {(userName || "G").charAt(0).toUpperCase()}
+                    </div>
+                  )}
+                  <span className="text-zinc-400 text-xs">
+                    Camera đang tắt
+                  </span>
+                </div>
+              )}
+
+              <div className="absolute bottom-4 flex gap-3">
+                <button
+                  type="button"
+                  onClick={toggleMic}
+                  title={micMuted ? "Bật Mic" : "Tắt Mic"}
+                  className={`w-11 h-11 rounded-full flex items-center justify-center transition ${
+                    micMuted
+                      ? "bg-red-600 hover:bg-red-700 text-white"
+                      : "bg-zinc-900/80 hover:bg-zinc-800 text-white border border-white/20"
+                  }`}
+                >
+                  {micMuted ? (
+                    <MicOff className="w-5 h-5" />
+                  ) : (
+                    <Mic className="w-5 h-5" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={toggleCam}
+                  title={camOff ? "Bật Camera" : "Tắt Camera"}
+                  className={`w-11 h-11 rounded-full flex items-center justify-center transition ${
+                    camOff
+                      ? "bg-red-600 hover:bg-red-700 text-white"
+                      : "bg-zinc-900/80 hover:bg-zinc-800 text-white border border-white/20"
+                  }`}
+                >
+                  {camOff ? (
+                    <VideoOff className="w-5 h-5" />
+                  ) : (
+                    <Video className="w-5 h-5" />
+                  )}
+                </button>
+              </div>
+            </div>
+
+            <div className="md:col-span-5 flex flex-col gap-5">
+              <div>
+                <div className="text-xs font-medium text-slate-500 uppercase tracking-wider">
+                  Mã phòng: <span className="font-mono text-slate-700">{roomID}</span>
+                </div>
+                <h2 className="text-2xl font-bold text-slate-900 mt-1">
+                  Sẵn sàng tham gia?
+                </h2>
+              </div>
+
+              {mediaError && (
+                <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-3">
+                  {mediaError}
+                </p>
+              )}
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                  Tên hiển thị
+                </label>
+                <input
+                  type="text"
+                  value={userName}
+                  onChange={(e) => setUserName(e.target.value)}
+                  placeholder="Nhập tên của bạn"
+                  className="w-full px-3.5 py-2.5 rounded-lg bg-white border border-slate-300 text-sm text-slate-900 outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15 transition"
+                />
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setJoined(true)}
+                className="w-full py-3 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-medium text-sm transition"
+              >
+                Tham gia ngay
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  /* In-Room Studio: Clean Neutral Charcoal UI (100dvh for mobile browsers) */
+  const totalParticipants = 1 + peers.length;
+  const gridCols =
+    totalParticipants === 1
+      ? "grid-cols-1 max-w-4xl"
+      : totalParticipants === 2
+      ? "grid-cols-1 md:grid-cols-2 max-w-6xl"
+      : totalParticipants <= 4
+      ? "grid-cols-1 sm:grid-cols-2 max-w-6xl"
+      : "grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 max-w-7xl";
+
+  return (
+    <div className="h-[100dvh] bg-[#111317] text-white flex flex-col overflow-hidden">
+      <header className="h-14 px-3 sm:px-4 md:px-6 bg-[#1b1e24] border-b border-zinc-800 flex items-center justify-between shrink-0 gap-2">
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+          <Logo dark size="sm" />
+          <span className="text-xs bg-zinc-800 border border-zinc-700 px-2 sm:px-2.5 py-1 rounded-md text-zinc-300 font-mono truncate max-w-[100px] sm:max-w-none">
+            {roomID}
+          </span>
+          <span className="inline-flex items-center gap-1 text-xs bg-zinc-800 text-zinc-300 px-2 py-1 rounded-md shrink-0">
+            <Users className="w-3.5 h-3.5" />
+            <span>{totalParticipants}</span>
+          </span>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={copyInviteLink}
+            className="inline-flex items-center gap-1.5 text-xs font-medium bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 px-2.5 sm:px-3 py-1.5 rounded-lg transition"
+          >
+            {copied ? (
+              <>
+                <Check className="w-3.5 h-3.5 text-emerald-400" />
+                <span className="text-emerald-400 hidden sm:inline">Đã copy link</span>
+              </>
+            ) : (
+              <>
+                <Link2 className="w-3.5 h-3.5 text-zinc-300" />
+                <span className="hidden sm:inline">Copy link mời</span>
+              </>
+            )}
+          </button>
+          {user && (
+            <img
+              src={user.picture}
+              alt={user.name}
+              title={user.name}
+              referrerPolicy="no-referrer"
+              className="w-8 h-8 rounded-full object-cover border border-zinc-700 hidden sm:block"
+            />
+          )}
+        </div>
+      </header>
+
+      <div className="flex-1 flex overflow-hidden relative">
+        <main className="flex-1 p-3 sm:p-4 flex flex-col lg:flex-row gap-3 sm:gap-4 overflow-y-auto">
+          {isScreenSharing || peers.some((p) => p.screenStream) ? (
+            <>
+              {/* Shared Screen Stage */}
+              <div className="flex-1 flex flex-col gap-3 min-h-[240px]">
+                {isScreenSharing && screenStream && (
+                  <div className="flex-1 min-h-0">
+                    <VideoTile
+                      stream={screenStream}
+                      label="Màn hình của bạn"
+                      isLocal
+                      isScreen
+                    />
+                  </div>
+                )}
+                {peers
+                  .filter((p) => p.screenStream)
+                  .map((p) => (
+                    <div key={`${p.socketId}-screen`} className="flex-1 min-h-0">
+                      <VideoTile
+                        stream={p.screenStream}
+                        label={`Màn hình của ${p.userName}`}
+                        isScreen
+                      />
+                    </div>
+                  ))}
+              </div>
+
+              {/* Camera Strip (kept visible while sharing screen) */}
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-1 lg:w-64 gap-3 shrink-0 lg:overflow-y-auto content-start">
+                <VideoTile
+                  stream={localStream}
+                  label={userName || "Guest"}
+                  avatar={user?.picture}
+                  isLocal
+                  micMuted={micMuted}
+                  camOff={camOff}
+                />
+                {peers.map((peer) => (
+                  <VideoTile
+                    key={peer.socketId}
+                    stream={peer.stream}
+                    label={peer.userName}
+                    isLocal={false}
+                    micMuted={peer.micMuted}
+                    camOff={peer.camOff}
+                  />
+                ))}
+              </div>
+            </>
+          ) : (
+            <div className={`grid ${gridCols} gap-3 sm:gap-4 w-full m-auto`}>
+              <VideoTile
+                stream={localStream}
+                label={userName || "Guest"}
+                avatar={user?.picture}
+                isLocal
+                micMuted={micMuted}
+                camOff={camOff}
+              />
+              {peers.map((peer) => (
+                <VideoTile
+                  key={peer.socketId}
+                  stream={peer.stream}
+                  label={peer.userName}
+                  isLocal={false}
+                  micMuted={peer.micMuted}
+                  camOff={peer.camOff}
+                />
+              ))}
+            </div>
+          )}
+        </main>
+
+        {showChat && (
+          <aside className="fixed inset-0 z-50 md:static md:w-80 bg-[#1b1e24] md:border-l border-zinc-800 flex flex-col shrink-0">
+            <div className="px-4 py-3.5 border-b border-zinc-800 font-semibold text-sm flex justify-between items-center">
+              <span>Trò chuyện</span>
+              <button
+                type="button"
+                onClick={() => setShowChat(false)}
+                className="text-zinc-400 hover:text-white p-1.5 rounded-md hover:bg-zinc-800"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex-1 p-3 overflow-y-auto space-y-2.5">
+              {messages.length === 0 && (
+                <p className="text-xs text-zinc-500 text-center mt-10">
+                  Chưa có tin nhắn nào
+                </p>
+              )}
+              {messages.map((m) => (
+                <div
+                  key={m.id}
+                  className="bg-zinc-800/80 rounded-xl p-3 text-sm"
+                >
+                  <div className="flex items-center justify-between mb-1">
+                    <span className="text-xs text-blue-400 font-medium">
+                      {m.userName}
+                    </span>
+                    <span className="text-[10px] text-zinc-500">
+                      {new Date(m.timestamp).toLocaleTimeString("vi-VN", {
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      })}
+                    </span>
+                  </div>
+                  <div className="text-zinc-200 break-words leading-relaxed">
+                    {m.text}
+                  </div>
+                </div>
+              ))}
+              <div ref={chatEndRef} />
+            </div>
+            <form
+              onSubmit={sendMessage}
+              className="p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] border-t border-zinc-800 flex gap-2"
+            >
+              <input
+                type="text"
+                value={chatInput}
+                onChange={(e) => setChatInput(e.target.value)}
+                placeholder="Nhập tin nhắn..."
+                className="flex-1 bg-zinc-900 border border-zinc-700 rounded-lg px-3 py-2.5 text-sm text-white placeholder-zinc-500 outline-none focus:border-blue-500"
+              />
+              <button
+                type="submit"
+                disabled={!chatInput.trim()}
+                className="bg-blue-600 hover:bg-blue-700 disabled:opacity-40 px-3 py-2.5 rounded-lg transition"
+              >
+                <Send className="w-4 h-4" />
+              </button>
+            </form>
+          </aside>
+        )}
+      </div>
+
+      <footer className="py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] px-3 sm:px-4 bg-[#1b1e24] border-t border-zinc-800 flex items-center justify-center gap-2.5 sm:gap-3 shrink-0">
+        <button
+          type="button"
+          onClick={toggleMic}
+          title={micMuted ? "Bật Mic" : "Tắt Mic"}
+          className={`flex items-center justify-center gap-2 w-11 h-11 sm:w-auto sm:h-auto sm:px-4 sm:py-2.5 rounded-full text-sm font-medium transition ${
+            micMuted
+              ? "bg-red-600 hover:bg-red-700 text-white"
+              : "bg-zinc-800 hover:bg-zinc-700 text-zinc-100"
+          }`}
+        >
+          {micMuted ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+          <span className="hidden sm:inline">
+            {micMuted ? "Bật Mic" : "Tắt Mic"}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={toggleCam}
+          title={camOff ? "Bật Camera" : "Tắt Camera"}
+          className={`flex items-center justify-center gap-2 w-11 h-11 sm:w-auto sm:h-auto sm:px-4 sm:py-2.5 rounded-full text-sm font-medium transition ${
+            camOff
+              ? "bg-red-600 hover:bg-red-700 text-white"
+              : "bg-zinc-800 hover:bg-zinc-700 text-zinc-100"
+          }`}
+        >
+          {camOff ? (
+            <VideoOff className="w-4 h-4" />
+          ) : (
+            <Video className="w-4 h-4" />
+          )}
+          <span className="hidden sm:inline">
+            {camOff ? "Bật Cam" : "Tắt Cam"}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={toggleScreenShare}
+          title="Chia sẻ màn hình"
+          className={`flex items-center justify-center gap-2 w-11 h-11 sm:w-auto sm:h-auto sm:px-4 sm:py-2.5 rounded-full text-sm font-medium transition ${
+            isScreenSharing
+              ? "bg-blue-600 hover:bg-blue-700 text-white"
+              : "bg-zinc-800 hover:bg-zinc-700 text-zinc-100"
+          }`}
+        >
+          <MonitorUp className="w-4 h-4" />
+          <span className="hidden md:inline">
+            {isScreenSharing ? "Dừng chia sẻ" : "Chia sẻ màn hình"}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setShowChat((v) => !v)}
+          title="Chat"
+          className={`relative flex items-center justify-center gap-2 w-11 h-11 sm:w-auto sm:h-auto sm:px-4 sm:py-2.5 rounded-full text-sm font-medium transition ${
+            showChat
+              ? "bg-blue-600 hover:bg-blue-700 text-white"
+              : "bg-zinc-800 hover:bg-zinc-700 text-zinc-100"
+          }`}
+        >
+          <MessageSquare className="w-4 h-4" />
+          <span className="hidden sm:inline">Chat</span>
+          {unreadCount > 0 && (
+            <span className="absolute -top-1 -right-1 w-5 h-5 rounded-full bg-red-600 text-[10px] font-bold flex items-center justify-center">
+              {unreadCount > 9 ? "9+" : unreadCount}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={leaveRoom}
+          title="Rời phòng"
+          className="flex items-center justify-center gap-2 w-12 h-11 sm:w-auto sm:h-auto sm:px-5 sm:py-2.5 rounded-full text-sm font-medium bg-red-600 hover:bg-red-700 text-white transition"
+        >
+          <PhoneOff className="w-4 h-4" />
+          <span className="hidden sm:inline">Rời phòng</span>
+        </button>
+      </footer>
+    </div>
+  );
 };
 
 export default Room;

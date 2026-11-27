@@ -1,0 +1,12 @@
+services:
+  aloteam_signaling:
+    build:
+      context: ./server
+      dockerfile: Dockerfile
+    image: aloteam-signaling:latest
+    container_name: aloteam_signaling
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5196:5196"
+    environment:
+      - PORT=5196

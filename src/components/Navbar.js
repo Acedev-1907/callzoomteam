@@ -1,29 +1,47 @@
-import React from "react";
-import logo from "../assets/logo.png";
-const Navbar = () => {
-  return (
-    <div className="bg-black/90">
-      <div className=" h-[5rem] flex items-center justify-between px-4 md:max-w-[90vw] mx-auto">
-        {/* Left */}
-        <div className="flex items-center">
-          <div className="flex w-[3rem] h-[3rem] bg-white rounded-full">
-            <img src={logo} alt="" className="object-cover " />
-          </div>
-          <div className="text-white font-bold">
-            <p className="text-[21px] pl-2">Video Call App</p>
-          </div>
-        </div>
+import React, { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
+import Logo from "./Logo";
+import GoogleAuthButton from "./GoogleAuthButton";
 
-        {/* Right */}
-        <div className="">
-          <ul className="text-white font-bold flex items-center gap-4 cursor-pointer">
-            <li>About Us</li>
-            <li>Product</li>
-            <li>Blogs</li>
-          </ul>
+const Navbar = () => {
+  const [timeStr, setTimeStr] = useState("");
+
+  useEffect(() => {
+    const update = () => {
+      const now = new Date();
+      const time = now.toLocaleTimeString("vi-VN", {
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+      const date = now.toLocaleDateString("vi-VN", {
+        weekday: "short",
+        day: "2-digit",
+        month: "2-digit",
+      });
+      setTimeStr(`${time} • ${date}`);
+    };
+    update();
+    const timer = setInterval(update, 30000);
+    return () => clearInterval(timer);
+  }, []);
+
+  return (
+    <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-sm border-b border-slate-200">
+      <div className="max-w-7xl mx-auto h-16 px-4 sm:px-6 flex items-center justify-between">
+        <Link to="/" className="hover:opacity-90 transition">
+          <Logo />
+        </Link>
+
+        <div className="flex items-center gap-5">
+          {timeStr && (
+            <span className="hidden md:inline text-sm text-slate-500 font-normal">
+              {timeStr}
+            </span>
+          )}
+          <GoogleAuthButton />
         </div>
       </div>
-    </div>
+    </header>
   );
 };
 
