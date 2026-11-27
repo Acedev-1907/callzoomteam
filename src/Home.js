@@ -45,7 +45,7 @@ const Home = () => {
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-8 sm:py-12 lg:py-20 grid lg:grid-cols-12 gap-8 sm:gap-12 lg:gap-16 items-center">
         {/* Left Column */}
         <div className="lg:col-span-6 space-y-5 sm:space-y-6">
-          <h1 className="text-[28px] sm:text-4xl lg:text-[42px] font-bold tracking-normal text-slate-900 leading-[1.45] sm:leading-[1.45] lg:leading-[1.45]">
+          <h1 className="text-[28px] sm:text-4xl lg:text-[42px] font-semibold tracking-normal text-slate-900 leading-[1.45] sm:leading-[1.45] lg:leading-[1.45]">
             Cuộc họp video an toàn, miễn phí cho đội nhóm
           </h1>
 
