@@ -10,3 +10,23 @@ services:
       - "127.0.0.1:5196:5196"
     environment:
       - PORT=5196
+
+  aloteam_coturn:
+    image: coturn/coturn:latest
+    container_name: aloteam_coturn
+    restart: unless-stopped
+    network_mode: host
+    command:
+      - -n
+      - --log-file=stdout
+      - --listening-port=3478
+      - --listening-ip=192.168.1.199
+      - --relay-ip=192.168.1.199
+      - --external-ip=118.68.45.25/192.168.1.199
+      - --min-port=49152
+      - --max-port=49252
+      - --realm=aloteam.cosmictech.top
+      - --lt-cred-mech
+      - --user=${REACT_APP_TURN_USER:-aloteam}:${REACT_APP_TURN_PASS:-AloTeamTurn2026!}
+      - --fingerprint
+      - --no-cli

@@ -25,7 +25,17 @@ const ICE_SERVERS = {
   iceServers: [
     { urls: "stun:stun.l.google.com:19302" },
     { urls: "stun:stun1.l.google.com:19302" },
+    { urls: "stun:118.68.45.25:3478" },
+    {
+      urls: [
+        "turn:118.68.45.25:3478?transport=udp",
+        "turn:118.68.45.25:3478?transport=tcp",
+      ],
+      username: process.env.REACT_APP_TURN_USER || "aloteam",
+      credential: process.env.REACT_APP_TURN_PASS || "AloTeamTurn2026!",
+    },
   ],
+  iceCandidatePoolSize: 10,
 };
 
 const VideoTile = ({
@@ -45,35 +55,42 @@ const VideoTile = ({
     const el = videoRef.current;
     if (!el) return;
     el.srcObject = stream || null;
+    if (stream) {
+      el.play().catch(() => {});
+    }
   }, [stream, camOff]);
 
   return (
     <div className="relative bg-[#1b1e24] rounded-xl overflow-hidden border border-zinc-800 flex items-center justify-center aspect-video w-full h-full">
-      {stream && !camOff ? (
-        <video
-          ref={videoRef}
-          autoPlay
-          playsInline
-          muted={isLocal || isScreen}
-          className={`w-full h-full ${
-            isScreen ? "object-contain bg-black" : "object-cover"
-          } ${isLocal && !isScreen ? "scale-x-[-1]" : ""}`}
-        />
-      ) : (
-        <div className="flex flex-col items-center justify-center text-zinc-300">
+      {/* Keep video element mounted even when camOff so remote audio continues playing */}
+      <video
+        ref={videoRef}
+        autoPlay
+        playsInline
+        muted={isLocal || isScreen}
+        className={`w-full h-full ${
+          isScreen ? "object-contain bg-black" : "object-cover"
+        } ${isLocal && !isScreen ? "scale-x-[-1]" : ""} ${
+          !stream || camOff ? "hidden" : ""
+        }`}
+      />
+      {(!stream || camOff) && (
+        <div className="flex flex-col items-center justify-center text-zinc-300 pb-6">
           {avatar ? (
             <img
               src={avatar}
               alt={label}
               referrerPolicy="no-referrer"
-              className="w-16 h-16 sm:w-20 sm:h-20 rounded-full object-cover border border-zinc-700 mb-2"
+              className="w-12 h-12 sm:w-16 sm:h-16 rounded-full object-cover border border-zinc-700 mb-1.5"
             />
           ) : (
-            <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-full bg-blue-600 flex items-center justify-center text-2xl font-semibold uppercase text-white mb-2">
+            <div className="w-12 h-12 sm:w-16 sm:h-16 rounded-full bg-blue-600 flex items-center justify-center text-xl font-semibold uppercase text-white mb-1.5">
               {(label || "G").charAt(0)}
             </div>
           )}
-          <span className="text-xs text-zinc-400">{camOffLabel}</span>
+          <span className="text-[11px] sm:text-xs text-zinc-400">
+            {camOffLabel}
+          </span>
         </div>
       )}
 
@@ -269,6 +286,7 @@ const Room = () => {
       if (!hasLiveVideo) {
         const transceiver = pc.addTransceiver("video", {
           direction: "sendrecv",
+          streams: stream ? [stream] : [],
         });
         camSendersRef.current.set(peerId, transceiver.sender);
       }
@@ -283,8 +301,8 @@ const Room = () => {
       };
 
       pc.ontrack = (event) => {
-        const [incomingStream] = event.streams;
-        if (!incomingStream) return;
+        const incomingStream =
+          event.streams?.[0] || new MediaStream([event.track]);
         const knownScreenId = peerScreenIdsRef.current.get(peerId);
         setPeers((prev) =>
           prev.map((p) => {
@@ -529,7 +547,11 @@ const Room = () => {
     } else {
       try {
         const camStream = await navigator.mediaDevices.getUserMedia({
-          video: true,
+          video: {
+            width: { ideal: 640, max: 1280 },
+            height: { ideal: 480, max: 720 },
+            frameRate: { ideal: 24, max: 30 },
+          },
         });
         const newVideoTrack = camStream.getVideoTracks()[0];
         const existing = localStreamRef.current;
@@ -593,7 +615,7 @@ const Room = () => {
         video: {
           width: { ideal: 1920, max: 1920 },
           height: { ideal: 1080, max: 1080 },
-          frameRate: { ideal: 24, max: 30 },
+          frameRate: { ideal: 15, max: 24 },
         },
         audio: false,
       });
@@ -604,7 +626,7 @@ const Room = () => {
 
       const screenTrack = stream.getVideoTracks()[0];
       if (screenTrack && "contentHint" in screenTrack) {
-        screenTrack.contentHint = "motion";
+        screenTrack.contentHint = "detail";
       }
 
       for (const [peerId, pc] of pcsRef.current.entries()) {
@@ -616,8 +638,8 @@ const Room = () => {
             if (!params.encodings || params.encodings.length === 0) {
               params.encodings = [{}];
             }
-            params.degradationPreference = "maintain-framerate";
-            params.encodings[0].maxBitrate = 1500000;
+            params.degradationPreference = "maintain-resolution";
+            params.encodings[0].maxBitrate = 3000000;
             await sender.setParameters(params);
           } catch {
             // Ignore if browser does not support setParameters on this sender
