@@ -10,9 +10,11 @@ import {
   MonitorUp,
   PhoneOff,
   Send,
+  Smile,
   Users,
   Video,
   VideoOff,
+  Wand2,
   X,
 } from "lucide-react";
 import { useAuth } from "./context/AuthContext";
@@ -20,17 +22,27 @@ import { useLanguage } from "./context/LanguageContext";
 import GoogleAuthButton from "./components/GoogleAuthButton";
 import LanguageToggle from "./components/LanguageToggle";
 import Logo from "./components/Logo";
+import { createBeautyVideoTrack } from "./utils/beautyFilter";
+
+const REACTION_EMOJIS = ["👍", "❤️", "😂", "👏", "🎉", "😮"];
+
+const CUSTOM_TURN_URLS = (process.env.REACT_APP_TURN_URLS || "")
+  .split(",")
+  .map((u) => u.trim())
+  .filter(Boolean);
 
 const ICE_SERVERS = {
   iceServers: [
     { urls: "stun:stun.l.google.com:19302" },
     { urls: "stun:stun1.l.google.com:19302" },
-    { urls: "stun:118.68.45.25:3478" },
+    { urls: "stun:stun.relay.metered.ca:80" },
     {
-      urls: [
-        "turn:118.68.45.25:3478?transport=udp",
-        "turn:118.68.45.25:3478?transport=tcp",
-      ],
+      urls: CUSTOM_TURN_URLS.length
+        ? CUSTOM_TURN_URLS
+        : [
+            "turn:118.68.45.25:3478?transport=udp",
+            "turn:118.68.45.25:3478?transport=tcp",
+          ],
       username: process.env.REACT_APP_TURN_USER || "aloteam",
       credential: process.env.REACT_APP_TURN_PASS || "AloTeamTurn2026!",
     },
@@ -125,6 +137,11 @@ const Room = () => {
   const [mediaReady, setMediaReady] = useState(false);
   const [micMuted, setMicMuted] = useState(false);
   const [camOff, setCamOff] = useState(false);
+  const [beautyOn, setBeautyOn] = useState(false);
+  const [beautyLevel, setBeautyLevel] = useState(65);
+  const [showBeautyMenu, setShowBeautyMenu] = useState(false);
+  const [showReactions, setShowReactions] = useState(false);
+  const [floatingReactions, setFloatingReactions] = useState([]);
   const [isScreenSharing, setIsScreenSharing] = useState(false);
   const [mediaError, setMediaError] = useState("");
   const [copied, setCopied] = useState(false);
@@ -137,6 +154,8 @@ const Room = () => {
   const [localStream, setLocalStream] = useState(null);
   const [screenStream, setScreenStream] = useState(null);
   const localStreamRef = useRef(null);
+  const rawCameraStreamRef = useRef(null);
+  const beautyProcessorRef = useRef(null);
   const screenStreamRef = useRef(null);
   const previewVideoRef = useRef(null);
   const socketRef = useRef(null);
@@ -167,8 +186,8 @@ const Room = () => {
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         video: {
-          width: { ideal: 640, max: 1280 },
-          height: { ideal: 480, max: 720 },
+          width: { ideal: 1280, max: 1280 },
+          height: { ideal: 720, max: 720 },
           frameRate: { ideal: 24, max: 30 },
         },
         audio: {
@@ -176,6 +195,7 @@ const Room = () => {
           noiseSuppression: true,
         },
       });
+      rawCameraStreamRef.current = stream;
       localStreamRef.current = stream;
       setLocalStream(stream);
       if (previewVideoRef.current) {
@@ -209,6 +229,10 @@ const Room = () => {
   useEffect(() => {
     getLocalMedia();
     return () => {
+      beautyProcessorRef.current?.stop();
+      if (rawCameraStreamRef.current) {
+        rawCameraStreamRef.current.getTracks().forEach((t) => t.stop());
+      }
       if (localStreamRef.current) {
         localStreamRef.current.getTracks().forEach((t) => t.stop());
       }
@@ -496,6 +520,17 @@ const Room = () => {
       }
     });
 
+    socket.on("reaction", ({ id, userName: senderName, emoji }) => {
+      const left = 12 + Math.floor(Math.random() * 68);
+      setFloatingReactions((prev) => [
+        ...prev.slice(-14),
+        { id, userName: senderName, emoji, left },
+      ]);
+      setTimeout(() => {
+        setFloatingReactions((prev) => prev.filter((item) => item.id !== id));
+      }, 2700);
+    });
+
     socket.on("user-left", ({ socketId }) => {
       closePeer(socketId);
     });
@@ -522,11 +557,87 @@ const Room = () => {
     }
   };
 
+  const applyCameraTrack = async (rawStream, useBeauty) => {
+    beautyProcessorRef.current?.stop();
+    beautyProcessorRef.current = null;
+
+    const existing = localStreamRef.current;
+    const audioTracks = existing ? existing.getAudioTracks() : [];
+
+    let activeVideoTrack = rawStream.getVideoTracks()[0];
+    if (useBeauty && activeVideoTrack) {
+      const processor = createBeautyVideoTrack(rawStream, beautyLevel);
+      if (processor?.track) {
+        beautyProcessorRef.current = processor;
+        activeVideoTrack = processor.track;
+      }
+    }
+
+    const nextStream = new MediaStream(
+      activeVideoTrack ? [...audioTracks, activeVideoTrack] : audioTracks
+    );
+    localStreamRef.current = nextStream;
+    setLocalStream(nextStream);
+    if (!joined && previewVideoRef.current) {
+      previewVideoRef.current.srcObject = nextStream;
+    }
+
+    if (activeVideoTrack) {
+      for (const sender of camSendersRef.current.values()) {
+        try {
+          await sender.replaceTrack(activeVideoTrack);
+        } catch (err) {
+          console.error("Failed to replace video sender track", err);
+        }
+      }
+    }
+  };
+
+  const toggleBeauty = async () => {
+    const nextBeauty = !beautyOn;
+    setBeautyOn(nextBeauty);
+    if (!nextBeauty) {
+      setShowBeautyMenu(false);
+    }
+    const rawStream = rawCameraStreamRef.current;
+    const rawTrack = rawStream?.getVideoTracks?.()[0];
+    if (!camOff && rawStream && rawTrack && rawTrack.readyState === "live") {
+      await applyCameraTrack(rawStream, nextBeauty);
+    }
+  };
+
+  const handleBeautyButtonClick = async () => {
+    if (!beautyOn) {
+      setBeautyOn(true);
+      setShowBeautyMenu(true);
+      setShowReactions(false);
+      const rawStream = rawCameraStreamRef.current;
+      const rawTrack = rawStream?.getVideoTracks?.()[0];
+      if (!camOff && rawStream && rawTrack && rawTrack.readyState === "live") {
+        await applyCameraTrack(rawStream, true);
+      }
+    } else {
+      setShowBeautyMenu((v) => !v);
+      setShowReactions(false);
+    }
+  };
+
+  const handleBeautyLevelChange = (nextLevel) => {
+    const val = Number(nextLevel);
+    setBeautyLevel(val);
+    beautyProcessorRef.current?.setLevel(val);
+  };
+
   const toggleCam = async () => {
     const nextCamOff = !camOff;
 
     if (nextCamOff) {
-      // Stop hardware camera track so the webcam LED turns off completely
+      // Stop hardware camera track and beauty processor so the webcam LED turns off completely
+      beautyProcessorRef.current?.stop();
+      beautyProcessorRef.current = null;
+      if (rawCameraStreamRef.current) {
+        rawCameraStreamRef.current.getVideoTracks().forEach((t) => t.stop());
+      }
       const existing = localStreamRef.current;
       const audioTracks = existing ? existing.getAudioTracks() : [];
       if (existing) {
@@ -548,26 +659,14 @@ const Room = () => {
       try {
         const camStream = await navigator.mediaDevices.getUserMedia({
           video: {
-            width: { ideal: 640, max: 1280 },
-            height: { ideal: 480, max: 720 },
+            width: { ideal: 1280, max: 1280 },
+            height: { ideal: 720, max: 720 },
             frameRate: { ideal: 24, max: 30 },
           },
         });
-        const newVideoTrack = camStream.getVideoTracks()[0];
-        const existing = localStreamRef.current;
-        const audioTracks = existing ? existing.getAudioTracks() : [];
-        const nextStream = new MediaStream([...audioTracks, newVideoTrack]);
-        localStreamRef.current = nextStream;
-        setLocalStream(nextStream);
+        rawCameraStreamRef.current = camStream;
         setCamOff(false);
-
-        for (const sender of camSendersRef.current.values()) {
-          try {
-            await sender.replaceTrack(newVideoTrack);
-          } catch (err) {
-            console.error("Failed to replace video sender track", err);
-          }
-        }
+        await applyCameraTrack(camStream, beautyOn);
       } catch (err) {
         console.error("Failed to re-open camera", err);
         setMediaError(t.room.noCamError);
@@ -577,6 +676,13 @@ const Room = () => {
 
     if (socketRef.current) {
       socketRef.current.emit("media-state", { micMuted, camOff: nextCamOff });
+    }
+  };
+
+  const sendReaction = (emoji) => {
+    setShowReactions(false);
+    if (socketRef.current) {
+      socketRef.current.emit("reaction", { emoji });
     }
   };
 
@@ -766,6 +872,18 @@ const Room = () => {
                     <Video className="w-5 h-5" />
                   )}
                 </button>
+                <button
+                  type="button"
+                  onClick={toggleBeauty}
+                  title={beautyOn ? t.room.beautyOn : t.room.beauty}
+                  className={`w-11 h-11 rounded-full flex items-center justify-center transition ${
+                    beautyOn
+                      ? "bg-blue-600 hover:bg-blue-700 text-white"
+                      : "bg-zinc-900/80 hover:bg-zinc-800 text-white border border-white/20"
+                  }`}
+                >
+                  <Wand2 className="w-5 h-5" />
+                </button>
               </div>
             </div>
 
@@ -798,6 +916,27 @@ const Room = () => {
                   className="w-full px-3.5 py-2.5 rounded-lg bg-white border border-slate-300 text-sm text-slate-900 outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15 transition"
                 />
               </div>
+
+              {beautyOn && (
+                <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-medium text-slate-700">
+                      {t.room.beautyLevel}
+                    </span>
+                    <span className="font-mono text-blue-600 font-semibold">
+                      {beautyLevel}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={10}
+                    max={100}
+                    value={beautyLevel}
+                    onChange={(e) => handleBeautyLevelChange(e.target.value)}
+                    className="w-full accent-blue-600 cursor-pointer"
+                  />
+                </div>
+              )}
 
               <button
                 type="button"
@@ -872,6 +1011,24 @@ const Room = () => {
       </header>
 
       <div className="flex-1 flex overflow-hidden relative">
+        {/* Floating Emoji Reactions Overlay */}
+        <div className="pointer-events-none fixed inset-x-0 bottom-20 z-40 h-64 overflow-hidden">
+          {floatingReactions.map((r) => (
+            <div
+              key={r.id}
+              style={{ left: `${r.left}%` }}
+              className="absolute bottom-0 flex flex-col items-center animate-float-up"
+            >
+              <span className="text-3xl sm:text-4xl drop-shadow-md">
+                {r.emoji}
+              </span>
+              <span className="mt-1 px-2 py-0.5 rounded-full bg-black/70 text-[11px] font-medium text-white whitespace-nowrap">
+                {r.userName}
+              </span>
+            </div>
+          ))}
+        </div>
+
         <main className="flex-1 p-3 sm:p-4 flex flex-col lg:flex-row gap-3 sm:gap-4 overflow-y-auto">
           {isScreenSharing || peers.some((p) => p.screenStream) ? (
             <>
@@ -1022,7 +1179,50 @@ const Room = () => {
         )}
       </div>
 
-      <footer className="py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] px-3 sm:px-4 bg-[#1b1e24] border-t border-zinc-800 flex items-center justify-center gap-2.5 sm:gap-3 shrink-0">
+      <footer className="relative py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] px-3 sm:px-4 bg-[#1b1e24] border-t border-zinc-800 flex items-center justify-center gap-2 sm:gap-3 shrink-0">
+        {showBeautyMenu && (
+          <div className="absolute bottom-full mb-3 left-1/2 -translate-x-1/2 w-64 bg-[#232730] border border-zinc-700 rounded-2xl p-3.5 shadow-xl z-50 space-y-2.5">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-medium text-zinc-200">
+                {t.room.beautyLevel}
+              </span>
+              <span className="font-mono text-blue-400 font-semibold">
+                {beautyLevel}%
+              </span>
+            </div>
+            <input
+              type="range"
+              min={10}
+              max={100}
+              value={beautyLevel}
+              onChange={(e) => handleBeautyLevelChange(e.target.value)}
+              className="w-full accent-blue-500 cursor-pointer"
+            />
+            <button
+              type="button"
+              onClick={toggleBeauty}
+              className="w-full py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-medium text-zinc-300 transition"
+            >
+              {t.room.beautyOff}
+            </button>
+          </div>
+        )}
+
+        {showReactions && (
+          <div className="absolute bottom-full mb-3 left-1/2 -translate-x-1/2 bg-[#232730] border border-zinc-700 rounded-full px-3 py-2 shadow-xl flex items-center gap-1.5 z-50">
+            {REACTION_EMOJIS.map((emoji) => (
+              <button
+                key={emoji}
+                type="button"
+                onClick={() => sendReaction(emoji)}
+                className="w-10 h-10 rounded-full hover:bg-zinc-700 active:scale-90 text-xl flex items-center justify-center transition"
+              >
+                {emoji}
+              </button>
+            ))}
+          </div>
+        )}
+
         <button
           type="button"
           onClick={toggleMic}
@@ -1057,6 +1257,36 @@ const Room = () => {
           <span className="hidden sm:inline">
             {camOff ? t.room.camOn : t.room.camOffBtn}
           </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={handleBeautyButtonClick}
+          title={beautyOn ? t.room.beautyOn : t.room.beauty}
+          className={`flex items-center justify-center gap-2 w-11 h-11 sm:w-auto sm:h-auto sm:px-4 sm:py-2.5 rounded-full text-sm font-medium transition ${
+            beautyOn
+              ? "bg-blue-600 hover:bg-blue-700 text-white"
+              : "bg-zinc-800 hover:bg-zinc-700 text-zinc-100"
+          }`}
+        >
+          <Wand2 className="w-4 h-4" />
+          <span className="hidden lg:inline">
+            {beautyOn ? t.room.beautyOn : t.room.beauty}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setShowReactions((v) => !v)}
+          title={t.room.reactBtn}
+          className={`flex items-center justify-center gap-2 w-11 h-11 sm:w-auto sm:h-auto sm:px-4 sm:py-2.5 rounded-full text-sm font-medium transition ${
+            showReactions
+              ? "bg-blue-600 hover:bg-blue-700 text-white"
+              : "bg-zinc-800 hover:bg-zinc-700 text-zinc-100"
+          }`}
+        >
+          <Smile className="w-4 h-4" />
+          <span className="hidden lg:inline">{t.room.reactBtn}</span>
         </button>
 
         <button

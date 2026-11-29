@@ -139,6 +139,18 @@ io.on("connection", (socket) => {
     });
   });
 
+  socket.on("reaction", ({ emoji }) => {
+    const roomId = socket.data.roomId;
+    const cleanEmoji = typeof emoji === "string" ? emoji.trim().slice(0, 16) : "";
+    if (!roomId || !cleanEmoji) return;
+    io.to(roomId).emit("reaction", {
+      id: `${socket.id}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      socketId: socket.id,
+      userName: socket.data.userName || "Guest",
+      emoji: cleanEmoji,
+    });
+  });
+
   socket.on("leave-room", leaveCurrentRoom);
   socket.on("disconnect", leaveCurrentRoom);
 });

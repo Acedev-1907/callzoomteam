@@ -48,3 +48,26 @@ body {
 .animate-cursor-blink {
   animation: cursor-blink 1s step-end infinite;
 }
+
+@keyframes float-up {
+  0% {
+    opacity: 0;
+    transform: translateY(16px) scale(0.8);
+  }
+  15% {
+    opacity: 1;
+    transform: translateY(0px) scale(1.05);
+  }
+  80% {
+    opacity: 1;
+    transform: translateY(-160px) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-220px) scale(0.95);
+  }
+}
+
+.animate-float-up {
+  animation: float-up 2.6s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
